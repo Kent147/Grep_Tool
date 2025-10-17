@@ -66,6 +66,8 @@ def toggle_excel_columns(result_tree, show=False):
         result_tree.column("content", width=600)  # Mở rộng content khi ẩn sheet và col
     
 def grep_files():
+    global search_in_progress, current_stop_event
+    
     folder = folder_var.get()
     keyword = keyword_var.get()
     ext = ext_var.get()
@@ -87,6 +89,9 @@ def grep_files():
     if not has_matching_files:
         messagebox.showinfo("Thông báo", f"Không tìm thấy file có đuôi {ext} trong thư mục {folder}")
         return
+
+    # Đặt trạng thái tìm kiếm
+    search_in_progress = True
 
     # Xóa kết quả cũ và ẩn cột Excel
     for item in result_tree.get_children():
@@ -113,13 +118,17 @@ def grep_files():
     status_label = ttk.Label(progress_frame, text="Đang bắt đầu tìm kiếm...")
     status_label.pack(side="right", padx=(10, 0))  # Thêm padding bên trái 10px
 
-    # Vô hiệu hóa nút tìm kiếm
-    search_button.config(state="disabled")
+    # Thay đổi nút thành Stop
+    search_button.config(text="Stop", state="normal")
 
     result_queue = Queue()
+    stop_search = threading.Event()  # Thêm event để dừng tìm kiếm
+    current_stop_event = stop_search  # Lưu reference để có thể dừng từ bên ngoài
 
     def update_ui():
-        search_button.configure(state="normal")
+        global search_in_progress
+        search_in_progress = False
+        search_button.configure(text="Grep", state="normal")
         progress_frame.grid_remove()
 
     def search_worker():
@@ -134,7 +143,11 @@ def grep_files():
 
         try:
             for current_root, _, files in os.walk(folder):
+                if stop_search.is_set():  # Kiểm tra nếu cần dừng
+                    break
                 for file in files:
+                    if stop_search.is_set():  # Kiểm tra nếu cần dừng
+                        break
                     if ext == "*.*" or file.endswith(ext[1:]):
                         file_path = os.path.join(current_root, file)
                         try:
@@ -180,9 +193,11 @@ def grep_files():
             messagebox.showerror("Lỗi", str(e))
         finally:
             result_queue.put(None)  # Signal completion
-            if not found_results:
+            if not found_results and not stop_search.is_set():
                 root.after(0, lambda: messagebox.showinfo("Thông báo", 
                     f"Không tìm thấy từ khóa '{keyword}' trong các file {ext} của thư mục {folder}"))
+            elif stop_search.is_set():
+                root.after(0, lambda: messagebox.showinfo("Thông báo", "Tìm kiếm đã bị dừng"))
             root.after(0, update_ui)  # Use the separate function for UI updates
 
     # Bắt đầu các luồng tìm kiếm và xử lý kết quả
@@ -332,8 +347,22 @@ ext_var = tk.StringVar(value="*.*")
 ttk.Entry(frame, textvariable=ext_var).grid(row=2, column=0, sticky="w", padx=60)
 ttk.Label(frame, text="(vd: *.xlsx, *.csv, *.txt, *.*)").grid(row=2, column=0, sticky="w", padx=200)
 
-# Search button (di chuyển nút search để không bị đè)
-search_button = ttk.Button(frame, text="Grep", command=grep_files)
+# Search button - tạo biến để lưu trạng thái
+search_in_progress = False
+current_stop_event = None
+
+def handle_search_button():
+    global search_in_progress, current_stop_event
+    if search_in_progress:
+        # Nếu đang tìm kiếm, dừng lại
+        if current_stop_event:
+            current_stop_event.set()
+        search_in_progress = False
+    else:
+        # Bắt đầu tìm kiếm mới
+        grep_files()
+
+search_button = ttk.Button(frame, text="Grep", command=handle_search_button)
 search_button.grid(row=3, column=0, padx=5, sticky="w")
 
 # Treeview
